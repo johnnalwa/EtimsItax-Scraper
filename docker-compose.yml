@@ -1,0 +1,11 @@
+version: '3'
+
+services:
+  kra-scraper:
+    build: .
+    ports:
+      - "5000:5000"
+    container_name: kra-scraper
+    restart: unless-stopped
+    environment:
+      - PYTHONUNBUFFERED=1

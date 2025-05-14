@@ -1,0 +1,12 @@
+services:
+  - type: web
+    name: kra-scraper-api
+    env: docker
+    region: oregon  # You can change this to your preferred region
+    plan: free  # Can be changed to a paid plan if needed
+    healthCheckPath: /health
+    buildCommand: docker build -t kra-scraper-api .
+    startCommand: docker run -p $PORT:5000 kra-scraper-api
+    envVars:
+      - key: PORT
+        value: 5000
