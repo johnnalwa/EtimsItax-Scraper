@@ -2,7 +2,7 @@ import requests
 import json
 import sys
 
-def scrape_kra_receipt(url, api_endpoint="http://localhost:5000/scrape"):
+def scrape_kra_receipt(url, api_endpoint="https://etimsitax-scraper.onrender.com/scrape"):
     """
     Send a URL to the KRA scraper API and get the parsed data
     
