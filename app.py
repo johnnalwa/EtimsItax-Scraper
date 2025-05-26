@@ -15,11 +15,19 @@ app = Flask(__name__)
 def scrape_etims_receipt(url):
     """Scrape data from an ETIMS receipt URL - ignoring item details"""
     try:
-        response = requests.get(url, timeout=10)
+        # Increase timeout to 30 seconds for ETIMS which can be slow
+        logger.info(f"Fetching ETIMS URL with increased timeout: {url}")
+        response = requests.get(url, timeout=30)
         response.raise_for_status()
     except requests.exceptions.RequestException as e:
         logger.error(f"Failed to fetch ETIMS URL: {e}")
-        return {"error": f"Failed to fetch URL: {str(e)}"}
+        return {
+            "data_type": "etims_receipt",
+            "url": url,
+            "error": f"Failed to fetch URL: {str(e)}",
+            "data": {},
+            "success": False
+        }
     
     # Parse the HTML content
     soup = BeautifulSoup(response.text, 'html.parser')
