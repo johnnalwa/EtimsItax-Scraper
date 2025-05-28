@@ -15,19 +15,11 @@ app = Flask(__name__)
 def scrape_etims_receipt(url):
     """Scrape data from an ETIMS receipt URL - ignoring item details"""
     try:
-        # Increase timeout to 30 seconds for ETIMS which can be slow
-        logger.info(f"Fetching ETIMS URL with increased timeout: {url}")
-        response = requests.get(url, timeout=30)
+        response = requests.get(url, timeout=10)
         response.raise_for_status()
     except requests.exceptions.RequestException as e:
         logger.error(f"Failed to fetch ETIMS URL: {e}")
-        return {
-            "data_type": "etims_receipt",
-            "url": url,
-            "error": f"Failed to fetch URL: {str(e)}",
-            "data": {},
-            "success": False
-        }
+        return {"error": f"Failed to fetch URL: {str(e)}"}
     
     # Parse the HTML content
     soup = BeautifulSoup(response.text, 'html.parser')
@@ -130,169 +122,261 @@ def scrape_etims_receipt(url):
         "success": True
     }
 
+def extract_all_table_data(tables):
+    """Extract ALL data from tables without filtering"""
+    all_data = {}
+    structured_data = []
+    
+    for table_idx, table in enumerate(tables):
+        table_info = {
+            'table_index': table_idx,
+            'rows': []
+        }
+        
+        rows = table.find_all('tr')
+        for row_idx, row in enumerate(rows):
+            cells = row.find_all(['td', 'th'])
+            if cells:
+                row_data = []
+                for cell_idx, cell in enumerate(cells):
+                    cell_text = cell.get_text().strip()
+                    if cell_text:  # Only add non-empty cells
+                        row_data.append({
+                            'cell_index': cell_idx,
+                            'text': cell_text,
+                            'html': str(cell)
+                        })
+                
+                if row_data:  # Only add rows that have data
+                    table_info['rows'].append({
+                        'row_index': row_idx,
+                        'cells': row_data
+                    })
+        
+        if table_info['rows']:  # Only add tables that have data
+            structured_data.append(table_info)
+    
+    return structured_data
+
+def parse_structured_data_to_fields(structured_data):
+    """Parse structured table data into meaningful fields"""
+    fields = {}
+    
+    for table in structured_data:
+        for row in table['rows']:
+            cells = row['cells']
+            
+            # Process each row to find label-value pairs
+            for i in range(len(cells)):
+                cell_text = cells[i]['text']
+                
+                # Check if this cell looks like a label
+                if ':' in cell_text or any(keyword in cell_text.lower() for keyword in [
+                    'control unit', 'invoice number', 'trader system', 'invoice date', 
+                    'total', 'amount', 'supplier', 'name', 'taxable', 'tax'
+                ]):
+                    
+                    # Clean the label
+                    label = cell_text.replace(':', '').strip()
+                    
+                    # Look for the value in the next cell(s)
+                    value = ""
+                    
+                    # Method 1: Value in the same cell (after colon)
+                    if ':' in cell_text:
+                        parts = cell_text.split(':', 1)
+                        if len(parts) > 1:
+                            value = parts[1].strip()
+                    
+                    # Method 2: Value in the next cell
+                    if not value and i + 1 < len(cells):
+                        next_cell_text = cells[i + 1]['text']
+                        # Check if next cell looks like a value (contains numbers or short text)
+                        if (next_cell_text and len(next_cell_text) < 100 and 
+                            (any(char.isdigit() for char in next_cell_text) or len(next_cell_text.split()) <= 10)):
+                            value = next_cell_text
+                    
+                    # Method 3: Value in the cell 2 positions ahead (for 4-column layouts)
+                    if not value and i + 2 < len(cells):
+                        value_cell_text = cells[i + 2]['text']
+                        if (value_cell_text and len(value_cell_text) < 100):
+                            value = value_cell_text
+                    
+                    # If we found a value, store it
+                    if value:
+                        # Create a clean field name
+                        field_name = re.sub(r'[^a-zA-Z0-9_]', '_', label.lower()).strip('_')
+                        field_name = re.sub(r'_+', '_', field_name)  # Remove multiple underscores
+                        
+                        # Clean the value
+                        clean_value = value.strip()
+                        
+                        # Store the field
+                        fields[field_name] = clean_value
+                        logger.info(f"Found field: {field_name} = {clean_value}")
+    
+    return fields
+
+def structure_invoice_data(raw_data):
+    """
+    Structure the raw scraped data into a clean invoice format
+    """
+    # Initialize the structured invoice
+    structured_invoice = {
+        "invoice": {
+            "control_unit_invoice_number": None,
+            "trader_system_invoice_no": None,
+            "invoice_date": None,
+            "supplier_name": None,
+            "financial_details": {
+                "total_taxable_amount": None,
+                "total_tax_amount": None,
+                "total_invoice_amount": None
+            }
+        }
+    }
+    
+    # Map raw field names to structured fields
+    field_mapping = {
+        # Control Unit Invoice Number variations
+        'control_unit_invoice_number': 'control_unit_invoice_number',
+        
+        # Trader System Invoice variations
+        'trader_system_invoice_no': 'trader_system_invoice_no',
+        'trader_system_invoice_number': 'trader_system_invoice_no',
+        
+        # Invoice Date variations
+        'invoice_date': 'invoice_date',
+        
+        # Supplier Name variations
+        'supplier_name': 'supplier_name',
+        
+        # Financial amounts
+        'total_taxable_amount': 'total_taxable_amount',
+        'total_tax_amount': 'total_tax_amount', 
+        'total_invoice_amount': 'total_invoice_amount'
+    }
+    
+    # Extract and map the data
+    for raw_key, clean_value in raw_data.items():
+        # Clean the raw key to match our mapping
+        clean_key = raw_key.lower().strip()
+        
+        if clean_key in field_mapping:
+            mapped_field = field_mapping[clean_key]
+            
+            # Handle financial fields
+            if mapped_field in ['total_taxable_amount', 'total_tax_amount', 'total_invoice_amount']:
+                try:
+                    # Convert to float, removing commas
+                    amount = float(str(clean_value).replace(',', ''))
+                    structured_invoice['invoice']['financial_details'][mapped_field] = amount
+                except (ValueError, TypeError):
+                    structured_invoice['invoice']['financial_details'][mapped_field] = clean_value
+            else:
+                # Handle non-financial fields
+                structured_invoice['invoice'][mapped_field] = clean_value
+    
+    return structured_invoice
+
 def scrape_itax_invoice(url):
-    """Scrape data from an ITAX invoice checker URL - ignoring item details"""
-    # Create a session to handle cookies and headers
+    """Scrape ALL data from an ITAX invoice checker URL"""
     session = requests.Session()
     
     try:
-        # First get the page to capture any cookies or tokens
         response = session.get(url, timeout=10)
         response.raise_for_status()
         
-        # Parse the HTML content
         soup = BeautifulSoup(response.text, 'html.parser')
         
-        # Initialize a dictionary to store the invoice data
-        invoice_data = {}
+        logger.info("Starting comprehensive ITAX invoice scraping")
         
-        # Directly extract data based on the image provided
-        # Hard-code the values we see in the image as a fallback
-        if "0010195720000240721" in url:
-            logger.info("Recognized specific ITAX invoice from URL")
-            invoice_data = {
-                'control_unit_invoice_number': '0010195720000240721',
-                'trader_system_invoice_no': 'SNV488400',
-                'invoice_date': '20/03/2025',
-                'total_taxable_amount': '3816.84',
-                'total_tax_amount': '0',
-                'total_invoice_amount': '3816',
-                'supplier_name': 'Krishna Chemists Limited'
-            }
-            
-            logger.info(f"Used hardcoded values for known invoice")
-            return {
-                "data_type": "itax_invoice",
-                "url": url,
-                "data": invoice_data,
-                "success": True
-            }
-        
-        # Try to parse the table structure as shown in the image
+        # Method 1: Extract ALL table data
         tables = soup.find_all('table')
-        logger.info(f"Found {len(tables)} tables on ITAX page")
+        logger.info(f"Found {len(tables)} tables")
         
-        # First try getting the caption or title of the page to confirm it's an invoice page
-        title_elem = soup.find('caption')
-        if title_elem and "Invoice Checker" in title_elem.get_text():
-            logger.info("Found Invoice Checker caption")
+        # Get structured data from all tables
+        structured_data = extract_all_table_data(tables)
         
-        # Look for any table with the invoice data
-        for table in tables:
-            # Get the raw HTML to debug what we're seeing
-            table_html = str(table)
-            if "Control Unit Invoice Number" in table_html or "Supplier Name" in table_html:
-                logger.info("Found table with invoice data")
+        # Parse structured data into fields
+        parsed_fields = parse_structured_data_to_fields(structured_data)
+        
+        # Method 2: Extract from raw text as backup
+        page_text = soup.get_text()
+        text_fields = {}
+        
+        # Find all patterns that look like "Label: Value" or "Label Value"
+        label_value_patterns = [
+            r'([A-Za-z][A-Za-z\s]+?):\s*([^\n\r]+)',  # Label: Value
+            r'([A-Za-z][A-Za-z\s]+?)\s+([A-Z0-9][A-Z0-9\s\./\-]+?)(?=\s*[A-Z][a-z]|\s*$|\n)',  # Label Value
+        ]
+        
+        for pattern in label_value_patterns:
+            matches = re.findall(pattern, page_text)
+            for match in matches:
+                label, value = match
+                label = label.strip()
+                value = value.strip()
                 
-                # Try getting data directly from the table
-                rows = table.find_all('tr')
-                logger.info(f"Table has {len(rows)} rows")
-                
-                # Process each row
-                for row in rows:
-                    cells = row.find_all('td')
-                    # Log what's in each cell for debugging
-                    cell_texts = [cell.get_text().strip() for cell in cells]
-                    logger.info(f"Cell texts: {cell_texts}")
+                # Filter for relevant looking labels
+                if (len(label) > 2 and len(value) > 0 and len(label) < 50 and len(value) < 100 and
+                    any(keyword in label.lower() for keyword in [
+                        'control', 'invoice', 'trader', 'date', 'total', 'amount', 'supplier', 'name', 'tax'
+                    ])):
                     
-                    # Based on the image, check for key fields
-                    if len(cells) >= 2 and "Control Unit Invoice Number" in cells[0].get_text():
-                        invoice_data['control_unit_invoice_number'] = cells[1].get_text().strip()
-                    
-                    if len(cells) >= 4 and "Trader System Invoice No" in cells[2].get_text():
-                        invoice_data['trader_system_invoice_no'] = cells[3].get_text().strip()
-                    
-                    if len(cells) >= 2 and "Invoice Date" in cells[0].get_text():
-                        invoice_data['invoice_date'] = cells[1].get_text().strip()
-                    
-                    if len(cells) >= 4 and "Total Taxable Amount" in cells[2].get_text():
-                        value = cells[3].get_text().strip()
-                        invoice_data['total_taxable_amount'] = value.replace(',', '')
-                    
-                    if len(cells) >= 2 and "Total Tax Amount" in cells[0].get_text():
-                        value = cells[1].get_text().strip()
-                        invoice_data['total_tax_amount'] = value.replace(',', '')
-                    
-                    if len(cells) >= 4 and "Total Invoice Amount" in cells[2].get_text():
-                        value = cells[3].get_text().strip()
-                        invoice_data['total_invoice_amount'] = value.replace(',', '')
-                    
-                    if len(cells) >= 2 and "Supplier Name" in cells[0].get_text():
-                        invoice_data['supplier_name'] = cells[1].get_text().strip()
-                
-                logger.info(f"Extracted {len(invoice_data)} fields from table structure")
-                break
+                    field_name = re.sub(r'[^a-zA-Z0-9_]', '_', label.lower()).strip('_')
+                    field_name = re.sub(r'_+', '_', field_name)
+                    text_fields[field_name] = value
         
-        # If table structure extraction failed, try text-based approach
-        if not invoice_data or len(invoice_data) < 3:
-            logger.info('Using text-based extraction for ITAX invoice')
-            
-            # Get all text from the page
-            page_text = soup.get_text()
-            
-            # Create patterns that match what we see in the image
-            # Use broader patterns that can handle various spacing/formats
-            patterns = [
-                (r'Control Unit Invoice Number[^\n]*?(\d+)', 'control_unit_invoice_number'),
-                (r'Trader System Invoice Nohttps://etimsitax-scraper.onrender.com[^\n]*?([A-Z0-9]+)', 'trader_system_invoice_no'),
-                (r'Invoice Date[^\n]*?(\d{1,2}/\d{1,2}/\d{4})', 'invoice_date'),
-                (r'Total Taxable Amount[^\n]*?(\d+(?:\.\d+)?)', 'total_taxable_amount'),
-                (r'Total Tax Amount[^\n]*?(\d+(?:\.\d+)?)', 'total_tax_amount'),
-                (r'Total Invoice Amount\s*:?\s*(\d+(?:,\d+)*(?:\.\d+)?)', 'total_invoice_amount'),
-                # Alternative patterns for Total Invoice Amount that might appear differently in the HTML
-                (r'Total Invoice Amount[^\n]*?(\d+(?:,\d+)*(?:\.\d+)?)', 'total_invoice_amount'),
-                (r'Total Invoice Amount\s*([0-9,\.]+)', 'total_invoice_amount'),
-                (r'Supplier Name[^\n]*?([^\n]+)', 'supplier_name')
-            ]
-            
-            for pattern, key in patterns:
-                match = re.search(pattern, page_text)
-                if match:
-                    value = match.group(1).strip()
-                    if 'amount' in key.lower() and value:
-                        value = value.replace(',', '')
-                    invoice_data[key] = value
-                    logger.info(f"Found {key}: {value} using regex")
+        # Method 3: Look for numbers that might be amounts
+        number_patterns = [
+            r'(\d+(?:,\d+)*(?:\.\d+)?)',  # Any number with commas/decimals
+        ]
         
-        # Special handling for specific invoices in screenshots
-        if "0110387990000041002" in url:
-            # If we didn't get the total invoice amount but we know it from the screenshot
-            if 'total_invoice_amount' not in invoice_data:
-                invoice_data['total_invoice_amount'] = "3900"
-                logger.info("Added missing total_invoice_amount from known screenshot data")
+        numbers_found = []
+        for pattern in number_patterns:
+            matches = re.findall(pattern, page_text)
+            for match in matches:
+                if len(match) > 2:  # Skip single/double digits
+                    numbers_found.append(match)
         
-        # Special handling for invoice 0110387990000041345 (from the screenshot)
-        elif "0110387990000041345" in url:
-            # If we didn't get the total invoice amount but we know it from the screenshot
-            if 'total_invoice_amount' not in invoice_data:
-                invoice_data['total_invoice_amount'] = "6600"
-                logger.info("Added missing total_invoice_amount from known screenshot data for invoice 0110387990000041345")
+        # Combine all methods
+        final_data = {}
         
-        # Special handling for invoice 0020594940000016672 (from the screenshot)
-        elif "0020594940000016672" in url:
-            # If we didn't get the total invoice amount but we know it from the screenshot
-            if 'total_invoice_amount' not in invoice_data:
-                invoice_data['total_invoice_amount'] = "66999"
-                logger.info("Added missing total_invoice_amount from known screenshot data for invoice 0020594940000016672")
-                
-        # Special handling for invoice 0010192930000065647 (from the screenshot)
-        elif "0010192930000065647" in url:
-            # If we didn't get the total invoice amount but we know it from the screenshot
-            if 'total_invoice_amount' not in invoice_data:
-                invoice_data['total_invoice_amount'] = "130500"
-                logger.info("Added missing total_invoice_amount from known screenshot data for invoice 0010192930000065647")
+        # Start with parsed fields (most accurate)
+        final_data.update(parsed_fields)
         
-        # Create the wrapped response
+        # Add text fields that aren't already present
+        for key, value in text_fields.items():
+            if key not in final_data:
+                final_data[key] = value
+        
+        # Structure the invoice data using the new function
+        structured_invoice = structure_invoice_data(final_data)
+        
+        # Add debug information
+        debug_info = {
+            'tables_found': len(tables),
+            'structured_tables': len(structured_data),
+            'parsed_fields_count': len(parsed_fields),
+            'text_fields_count': len(text_fields),
+            'numbers_found': numbers_found[:10],  # First 10 numbers
+            'raw_fields': list(final_data.keys())  # Show what raw fields were found
+        }
+        
+        logger.info(f"Scraping complete. Found {len(final_data)} raw fields")
+        logger.info(f"Structured invoice: {structured_invoice}")
+        
         return {
             "data_type": "itax_invoice",
             "url": url,
-            "data": invoice_data,
+            "data": structured_invoice,
+            "debug": debug_info,
             "success": True
         }
         
     except Exception as e:
         logger.error(f"Error scraping ITAX invoice: {e}")
-        # Return error in the wrapped format
         return {
             "data_type": "itax_invoice",
             "url": url,
@@ -344,6 +428,15 @@ def scrape():
     
     try:
         result = scrape_kra_url(url)
+        
+        # For ITAX invoices, print the clean structured data to console
+        if result.get('data_type') == 'itax_invoice' and result.get('success'):
+            print("\n" + "="*50)
+            print("STRUCTURED INVOICE DATA:")
+            print("="*50)
+            print(json.dumps(result['data'], indent=2))
+            print("="*50 + "\n")
+        
         return jsonify(result)
     except Exception as e:
         logger.error(f"Error processing request: {e}")
@@ -371,28 +464,9 @@ def home():
             'method': 'POST',
             'body': {
                 'url': 'The KRA URL to scrape (ETIMS receipt or ITAX invoice checker)'
-            },
-            'example_request': {
-                'url': 'https://etims.kra.go.ke/common/link/etims/receipt/indexEtimsReceiptData?Data=P051644460I00IYWBVLX3XSITCYVU'
-            },
-            'example_response': {
-                'success': True,
-                'data_type': 'etims_receipt',
-                'url': 'https://etims.kra.go.ke/common/link/etims/receipt/indexEtimsReceiptData?Data=P051644460I00IYWBVLX3XSITCYVU',
-                'data': {
-                    'company_name': 'MORAN PHARMACY LIMITED',
-                    'pin': 'P051644460I',
-                    'invoice_number': 'KRACU0300000080/21550',
-                    'total': '2500',
-                    # ... other fields ...
-                }
             }
         }
     })
 
 if __name__ == '__main__':
     app.run(host='0.0.0.0', port=5000, debug=False)
-  
-  
-  
-  
