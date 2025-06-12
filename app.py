@@ -1,4 +1,5 @@
 from flask import Flask, request, jsonify
+from flask_cors import CORS
 import requests
 from bs4 import BeautifulSoup
 import json
@@ -12,10 +13,19 @@ logger = logging.getLogger(__name__)
 
 app = Flask(__name__)
 
+# Configure CORS
+CORS(app, 
+     origins=["https://scanner-pwa-production.up.railway.app", "http://localhost:3000"],
+     methods=["GET", "POST", "OPTIONS"],
+     allow_headers=["Content-Type", "Authorization"])
+
 def scrape_etims_receipt(url):
     """Scrape data from an ETIMS receipt URL - ignoring item details"""
     try:
-        response = requests.get(url, timeout=10)
+        headers = {
+            'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/91.0.4472.124 Safari/537.36'
+        }
+        response = requests.get(url, timeout=15, headers=headers)
         response.raise_for_status()
     except requests.exceptions.RequestException as e:
         logger.error(f"Failed to fetch ETIMS URL: {e}")
@@ -284,7 +294,15 @@ def scrape_itax_invoice(url):
     session = requests.Session()
     
     try:
-        response = session.get(url, timeout=10)
+        headers = {
+            'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/91.0.4472.124 Safari/537.36',
+            'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,image/webp,*/*;q=0.8',
+            'Accept-Language': 'en-US,en;q=0.5',
+            'Accept-Encoding': 'gzip, deflate, br',
+            'Connection': 'keep-alive',
+            'Upgrade-Insecure-Requests': '1'
+        }
+        response = session.get(url, timeout=15, headers=headers)
         response.raise_for_status()
         
         soup = BeautifulSoup(response.text, 'html.parser')
@@ -411,9 +429,13 @@ def scrape_kra_url(url):
             "success": False
         }
 
-@app.route('/scrape', methods=['POST'])
+@app.route('/scrape', methods=['POST', 'OPTIONS'])
 def scrape():
     """API endpoint to scrape a KRA URL"""
+    # Handle preflight OPTIONS request
+    if request.method == 'OPTIONS':
+        return '', 200
+    
     data = request.get_json()
     
     if not data or 'url' not in data:
@@ -459,6 +481,8 @@ def home():
     return jsonify({
         'name': 'KRA Receipt/Invoice Scraper API',
         'description': 'API for scraping KRA ETR receipts and ITAX invoice checker pages',
+        'version': '1.1.0',
+        'cors_enabled': True,
         'usage': {
             'endpoint': '/scrape',
             'method': 'POST',
