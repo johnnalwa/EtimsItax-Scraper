@@ -15,7 +15,7 @@ app = Flask(__name__)
 
 # Configure CORS
 CORS(app, 
-     origins=["https://scanner-pwa-production.up.railway.app", "http://localhost:3000"],
+     origins=["https://scanner-pwa-production.up.railway.app", "http://localhost:3000", "https://bcl-scanner-app.vercel.app"],
      methods=["GET", "POST", "OPTIONS"],
      allow_headers=["Content-Type", "Authorization"])
 
