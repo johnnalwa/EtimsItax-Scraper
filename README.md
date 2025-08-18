@@ -111,6 +111,29 @@ python test.py etims  # Test ETIMS receipt scraping
 python test.py itax   # Test ITAX invoice scraping
 ```
 
+### Using curl
+
+You can also test the API directly using curl commands:
+
+**Test ETIMS Receipt:**
+```bash
+curl -X POST "http://127.0.0.1:5000/scrape" \
+  -H "Content-Type: application/json" \
+  -d "{\"url\": \"https://etims.kra.go.ke/common/link/etims/receipt/indexEtimsReceiptData?Data=P051644460I00IYWBVLX3XSITCYVU\"}"
+```
+
+**Test ITAX Invoice:**
+```bash
+curl -X POST "http://127.0.0.1:5000/scrape" \
+  -H "Content-Type: application/json" \
+  -d "{\"url\": \"https://itax.kra.go.ke/KRA-Portal/invoiceChk.htm?actionCode=loadPage&invoiceNo=0010195720000240721\"}"
+```
+
+**Health Check:**
+```bash
+curl -X GET "http://127.0.0.1:5000/health"
+```
+
 ## License
 
 MIT
