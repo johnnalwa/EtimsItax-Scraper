@@ -120,7 +120,7 @@ def scrape_etims_receipt(url):
         headers = {
             'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/91.0.4472.124 Safari/537.36'
         }
-        response = requests.get(url, timeout=15, headers=headers)
+        response = requests.get(url, timeout=30, headers=headers)
         response.raise_for_status()
     except requests.exceptions.RequestException as e:
         logger.error(f"Failed to fetch ETIMS URL: {e}")
@@ -567,21 +567,26 @@ def scrape_itax_invoice(url):
         logger.info(f"Structured invoice: {structured_invoice}")
         
         return {
-            "data_type": "itax_invoice",
-            "url": url,
-            "data": structured_invoice,
-            "debug": debug_info,
-            "success": True
+            "success": True,
+            "data": structured_invoice['invoice'],
+            "metadata": {
+                "invoice_type": "itax_invoice",
+                "source_url": url,
+                "scraped_at": None
+            }
         }
         
     except Exception as e:
         logger.error(f"Error scraping ITAX invoice: {e}")
         return {
-            "data_type": "itax_invoice",
-            "url": url,
+            "success": False,
             "error": str(e),
             "data": {},
-            "success": False
+            "metadata": {
+                "invoice_type": "itax_invoice",
+                "source_url": url,
+                "scraped_at": None
+            }
         }
 
 def determine_url_type(url):
@@ -603,11 +608,14 @@ def scrape_kra_url(url):
         return scrape_itax_invoice(url)
     else:
         return {
-            "data_type": "unknown",
-            "url": url,
+            "success": False,
             "error": 'Unsupported URL type. Only ETIMS receipt URLs and ITAX invoice checker URLs are supported.',
             "data": {},
-            "success": False
+            "metadata": {
+                "invoice_type": "unknown",
+                "source_url": url,
+                "scraped_at": None
+            }
         }
 
 @app.route('/scrape', methods=['POST', 'OPTIONS'])
@@ -623,7 +631,8 @@ def scrape():
         return jsonify({
             "success": False,
             "error": 'URL is required',
-            "data": {}
+            "data": {},
+            "metadata": None
         }), 400
     
     url = data['url']
@@ -646,9 +655,12 @@ def scrape():
         return jsonify({
             "success": False,
             "error": str(e),
-            "data_type": "error",
-            "url": url,
-            "data": {}
+            "data": {},
+            "metadata": {
+                "invoice_type": "error",
+                "source_url": url,
+                "scraped_at": None
+            }
         }), 500
 
 @app.route('/health', methods=['GET'])
