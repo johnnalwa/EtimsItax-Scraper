@@ -383,21 +383,17 @@ def parse_structured_data_to_fields(structured_data):
 
 def structure_invoice_data(raw_data):
     """
-    Structure the raw scraped data into a clean invoice format
+    Structure the raw scraped data into a flat invoice format
     """
-    # Initialize the structured invoice
+    # Initialize the flat structured invoice
     structured_invoice = {
-        "invoice": {
-            "control_unit_invoice_number": None,
-            "trader_system_invoice_no": None,
-            "invoice_date": None,
-            "supplier_name": None,
-            "financial_details": {
-                "total_taxable_amount": None,
-                "total_tax_amount": None,
-                "total_invoice_amount": None
-            }
-        }
+        "control_unit_invoice_number": None,
+        "trader_system_invoice_no": None,
+        "invoice_date": None,
+        "supplier_name": None,
+        "total_taxable_amount": None,
+        "total_tax_amount": None,
+        "total_invoice_amount": None
     }
     
     # Map raw field names to structured fields
@@ -434,12 +430,12 @@ def structure_invoice_data(raw_data):
                 try:
                     # Convert to float, removing commas
                     amount = float(str(clean_value).replace(',', ''))
-                    structured_invoice['invoice']['financial_details'][mapped_field] = amount
+                    structured_invoice[mapped_field] = amount
                 except (ValueError, TypeError):
-                    structured_invoice['invoice']['financial_details'][mapped_field] = clean_value
+                    structured_invoice[mapped_field] = clean_value
             else:
                 # Handle non-financial fields
-                structured_invoice['invoice'][mapped_field] = clean_value
+                structured_invoice[mapped_field] = clean_value
     
     return structured_invoice
 
@@ -568,7 +564,7 @@ def scrape_itax_invoice(url):
         
         return {
             "success": True,
-            "data": structured_invoice['invoice'],
+            "data": structured_invoice,
             "metadata": {
                 "invoice_type": "itax_invoice",
                 "source_url": url,
